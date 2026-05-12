@@ -196,6 +196,83 @@ const getCurrentProcessParentsPID = processes => {
 	return pids;
 };
 
+const getDescendantPids = (processes, pid) => {
+	const childrenByParentPid = new Map();
+
+	for (const process_ of processes) {
+		const children = childrenByParentPid.get(process_.ppid) ?? [];
+		children.push(process_.pid);
+		childrenByParentPid.set(process_.ppid, children);
+	}
+
+	const descendants = [];
+	const seen = new Set([pid]);
+	const queue = [...(childrenByParentPid.get(pid) ?? [])];
+
+	while (queue.length > 0) {
+		const childPid = queue.shift();
+		if (seen.has(childPid)) {
+			continue;
+		}
+
+		seen.add(childPid);
+		descendants.push(childPid);
+		queue.push(...(childrenByParentPid.get(childPid) ?? []));
+	}
+
+	return descendants;
+};
+
+const getProcessNamePids = (processes, input, ignoreCase) => {
+	if (typeof input !== 'string' || input.startsWith(':')) {
+		return [];
+	}
+
+	const normalizedInput = ignoreCase ? input.toLowerCase() : input;
+
+	return processes
+		.filter(process_ => {
+			const name = ignoreCase ? process_.name.toLowerCase() : process_.name;
+			return name === normalizedInput;
+		})
+		.map(process_ => process_.pid);
+};
+
+const killIfExists = async (pid, options) => {
+	try {
+		await kill(pid, options);
+	} catch (error) {
+		const existingPids = await filterExistingProcesses([pid]);
+		if (existingPids.includes(pid)) {
+			throw error;
+		}
+	}
+};
+
+const killProcessTree = async (input, parsedInput, options) => {
+	if (process.platform === 'win32' || options.tree === false) {
+		return;
+	}
+
+	const processes = await psList();
+	const protectedPids = new Set(getCurrentProcessParentsPID(processes));
+	const rootPids = typeof parsedInput === 'number' && parsedInput > 0
+		? [parsedInput]
+		: getProcessNamePids(processes, input, options.ignoreCase);
+
+	const treePids = new Set();
+
+	for (const pid of rootPids) {
+		for (const descendantPid of getDescendantPids(processes, pid)) {
+			if (!protectedPids.has(descendantPid)) {
+				treePids.add(descendantPid);
+			}
+		}
+	}
+
+	await Promise.all([...treePids].reverse().map(pid => killIfExists(pid, options)));
+};
+
 const waitForProcessExit = async (parsedInputsMap, timeout, silent) => {
 	const endTime = Date.now() + timeout;
 	let interval = ALIVE_CHECK_MIN_INTERVAL;
@@ -229,6 +306,7 @@ const waitForProcessExit = async (parsedInputsMap, timeout, silent) => {
 };
 
 const killWithLimits = async (input, options) => {
+	const originalInput = input;
 	input = await parseInput(input);
 
 	if (input === process.pid) {
@@ -246,6 +324,7 @@ const killWithLimits = async (input, options) => {
 		return;
 	}
 
+	await killProcessTree(originalInput, input, options);
 	await kill(input, options);
 };
 

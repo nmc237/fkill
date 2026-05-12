@@ -20,11 +20,15 @@ async function noopProcessKilled(pid) {
 
 async function waitForReady(pid) {
 	const readyFile = path.join(os.tmpdir(), `fkill-ready-${pid}`);
+	await waitForReadyFile(readyFile, `Process ${pid} did not become ready`);
+}
+
+async function waitForReadyFile(filePath, message = 'Ready file was not created') {
 	const timeout = 2000;
 	const start = Date.now();
-	while (!fs.existsSync(readyFile)) {
+	while (!fs.existsSync(filePath)) {
 		if (Date.now() - start > timeout) {
-			throw new Error(`Process ${pid} did not become ready within ${timeout}ms`);
+			throw new Error(`${message} within ${timeout}ms`);
 		}
 
 		await delay(10); // eslint-disable-line no-await-in-loop
@@ -154,6 +158,46 @@ test('kill from port', async () => {
 	await fkill(pid, {force: true});
 	await noopProcessKilled(pid);
 });
+
+if (process.platform !== 'win32') {
+	test('kill process tree by default', async () => {
+		const childPidFile = path.join(os.tmpdir(), `fkill-child-${process.pid}-${Date.now()}`);
+		const parent = childProcess.spawn(process.execPath, ['fixture-tree.js', childPidFile], {
+			stdio: 'ignore',
+		});
+
+		await waitForReadyFile(childPidFile);
+		const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+
+		assert.strictEqual(await processExists(parent.pid), true);
+		assert.strictEqual(await processExists(childPid), true);
+
+		await fkill(parent.pid, {force: true, waitForExit: 2000});
+
+		assert.strictEqual(await processExists(parent.pid), false);
+		assert.strictEqual(await processExists(childPid), false);
+
+		fs.unlinkSync(childPidFile);
+	});
+
+	test('tree: false does not kill child processes', async () => {
+		const childPidFile = path.join(os.tmpdir(), `fkill-child-${process.pid}-${Date.now()}`);
+		const parent = childProcess.spawn(process.execPath, ['fixture-tree.js', childPidFile], {
+			stdio: 'ignore',
+		});
+
+		await waitForReadyFile(childPidFile);
+		const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+
+		await fkill(parent.pid, {force: true, tree: false, waitForExit: 2000});
+
+		assert.strictEqual(await processExists(parent.pid), false);
+		assert.strictEqual(await processExists(childPid), true);
+
+		await fkill(childPid, {force: true});
+		fs.unlinkSync(childPidFile);
+	});
+}
 
 // Issue #65: Verify error reporting for port syntax. These tests don't cover the full bug scenario
 // (port with process but kill fails) due to portToPid test unreliability, but the fix is sound.
